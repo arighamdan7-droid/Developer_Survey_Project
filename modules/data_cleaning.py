@@ -4,9 +4,10 @@ import numpy as np
 from collections import Counter
 
 from modules.data_loader import display_safe
-from modules.operations import handle_missing, convert_column, iqr_outliers
+from modules.operations import (handle_missing, convert_column, iqr_outliers,
+                                key_duplicate_masks, exact_value_mask,
+                                invalid_numeric_mask, normalize_tokens)
 from modules.column_roles import analysis_columns
-from modules.survey_cleaning import is_survey_dataset, show_survey_cleanup
 
 
 def missing_count(df):
@@ -33,8 +34,6 @@ def apply_change(result, operation):
     st.session_state.preprocessed_df = None
     for key in ("preprocess_history", "encoding_mappings", "preprocessing_message", "last_chart"):
         st.session_state.pop(key, None)
-    if operation == "Restore original dataset":
-        st.session_state.pop("survey_log", None)
 
     st.session_state.cleaning_notice = (
         st.session_state.dataset_key,
@@ -190,33 +189,25 @@ def duplicates_section(df):
 
     method = st.radio(
         "Duplicate matching method",
-        ["All columns", "Selected columns"],
+        ["All columns", "Selected columns", "Normalized key"],
         horizontal=True
     )
 
-    if method == "All columns":
-        selected_columns = list(df.columns)
-
+    if method == "Normalized key":
+        key_column = st.selectbox("Key column", df.columns, key="duplicate_key")
+        suffix = st.text_input("Optional duplicate suffix (literal)", key="duplicate_suffix")
+        st.caption("Compare trimmed keys; if a suffix is supplied, ignore it at the end and prefer the first record without it. Empty keys are not matched.")
+        duplicates, candidates = key_duplicate_masks(df[key_column], suffix)
+        detail = f"{method}: {key_column}, suffix={suffix!r}"
     else:
-        selected_columns = st.multiselect(
-            "Columns used for matching",
-            df.columns,
-            default=list(df.columns)
-        )
-
-    if not selected_columns:
-        st.warning("Select at least one column.")
-        return
-
-    duplicates = df.duplicated(
-        subset=selected_columns,
-        keep="first"
-    )
-
-    candidates = df.duplicated(
-        subset=selected_columns,
-        keep=False
-    )
+        selected_columns = list(df.columns) if method == "All columns" else st.multiselect(
+            "Columns used for matching", df.columns, default=list(df.columns))
+        if not selected_columns:
+            st.warning("Select at least one column.")
+            return
+        duplicates = df.duplicated(subset=selected_columns, keep="first")
+        candidates = df.duplicated(subset=selected_columns, keep=False)
+        detail = f"{method}: {', '.join(selected_columns)}"
 
     count = int(duplicates.sum())
 
@@ -231,7 +222,7 @@ def duplicates_section(df):
 
     confirmed = True
 
-    if method == "Selected columns":
+    if method != "All columns":
         st.warning(
             "Matching selected columns may also identify "
             "different people or legitimate records."
@@ -245,15 +236,8 @@ def duplicates_section(df):
         "Remove duplicates",
         disabled=(count == 0 or not confirmed)
     ):
-        result = df.drop_duplicates(
-            subset=selected_columns,
-            keep="first"
-        ).copy()
-
-        apply_change(
-            result,
-            f"Remove duplicates using {method.lower()}"
-        )
+        result = df.loc[~duplicates].copy()
+        apply_change(result, f"Remove duplicates using {detail}")
 
 
 def text_section(df):
@@ -493,6 +477,81 @@ def outliers_section(df):
     )
 
 
+
+def custom_rules_section(df):
+    st.subheader("Custom Cleaning Rules")
+    st.caption("Choose a column, define a rule, review affected values and apply it only if appropriate.")
+    column = st.selectbox("Column", df.columns, key="rule_column")
+    rule = st.selectbox("Rule", ["Replace exact value", "Keep allowed categories",
+                                 "Validate numeric range", "Normalize multiple selections"])
+    values = df[column]
+    scope = pd.Series(True, index=df.index)
+    scope_detail = ""
+    if st.checkbox("Apply only to selected categories in another column", key="rule_scope"):
+        condition = st.selectbox("Condition column", df.columns, key="rule_condition")
+        choices = sorted(df[condition].astype("string").dropna().unique().tolist())
+        selected = st.multiselect("Condition values", choices, key="rule_condition_values")
+        scope = df[condition].astype("string").isin(selected)
+        scope_detail = f"; where {condition} in {selected!r}"
+        if not selected:
+            st.info("Select at least one condition value.")
+            return
+    try:
+        if rule == "Replace exact value":
+            old = st.text_input("Value to match")
+            missing = st.checkbox("Replace with missing value", value=True)
+            new = None if missing else st.text_input("Replacement")
+            if not old.strip() or (new is not None and not new.strip()):
+                return
+            mask = exact_value_mask(values, old) & scope
+            preview = values.mask(mask) if missing else values.astype(object).mask(mask, new)
+            detail = f"{old!r} → {'missing' if missing else repr(new)}"
+        elif rule == "Keep allowed categories":
+            choices = sorted(values.astype("string").dropna().unique().tolist())
+            if len(choices) > 250:
+                st.warning("Too many distinct values. Use exact replacement or a numerical rule.")
+                return
+            allowed = st.multiselect("Allowed categories", choices, key="rule_allowed")
+            if not allowed:
+                st.info("Select valid categories; other nonmissing values will become missing.")
+                return
+            mask = values.notna() & ~values.astype("string").isin(allowed) & scope
+            preview = values.mask(mask)
+            detail = f"allowed: {', '.join(allowed)}"
+        elif rule == "Validate numeric range":
+            use_min = st.checkbox("Set minimum", key="rule_use_min")
+            lower = st.number_input("Minimum", value=0.0, key="rule_min") if use_min else None
+            lower_inc = st.checkbox("Include minimum", value=True) if use_min else True
+            use_max = st.checkbox("Set maximum", key="rule_use_max")
+            upper = st.number_input("Maximum", value=100.0, key="rule_max") if use_max else None
+            upper_inc = st.checkbox("Include maximum", value=True) if use_max else True
+            whole = st.checkbox("Require whole numbers")
+            mask = invalid_numeric_mask(values, lower, upper, whole, lower_inc, upper_inc) & scope
+            preview = values.mask(mask)
+            detail = f"min={lower}, max={upper}, whole numbers={whole}"
+        else:
+            separator = st.text_input("Literal separator", value=";")
+            if not separator:
+                return
+            normalized = normalize_tokens(values, separator)
+            same = values.eq(normalized).fillna(False) | (values.isna() & normalized.isna())
+            mask = ~same & scope
+            preview = values.where(~mask, normalized)
+            detail = f"separator={separator!r}"
+        affected = int(mask.sum())
+        st.metric("Values to change", affected)
+        if affected:
+            st.dataframe(display_safe(pd.DataFrame({"Before": values.loc[mask],
+                                                     "After": preview.loc[mask]}).head(100)), width="stretch")
+        confirmed = st.checkbox("I reviewed the proposed changes", key="rule_confirm")
+        if st.button("Apply custom rule", disabled=not affected or not confirmed):
+            result = df.copy(deep=True)
+            result[column] = preview
+            apply_change(result, f"{rule}: {column} ({detail}{scope_detail})")
+    except Exception as error:
+        st.error(f"Rule unavailable: {error}")
+
+
 def show_data_cleaning():
 
     st.header("Data Cleaning")
@@ -514,16 +573,13 @@ def show_data_cleaning():
     c3.metric("Duplicate Rows", int(df.duplicated().sum()))
     c4.metric("Rows Removed", len(raw) - len(df))
 
-    if is_survey_dataset(raw):
-        with st.expander("Stack Overflow Survey Cleanup", expanded=True):
-            show_survey_cleanup(raw)
-
     sections = st.tabs([
         "Missing Values",
         "Duplicates",
         "Text Formatting",
         "Data Types",
         "Outliers",
+        "Custom Rules",
         "History"
     ])
 
@@ -546,6 +602,9 @@ def show_data_cleaning():
             st.warning(f"IQR unavailable: {error}")
 
     with sections[5]:
+        custom_rules_section(df)
+
+    with sections[6]:
 
         st.subheader("Cleaning History")
 

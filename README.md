@@ -1,6 +1,6 @@
 # Data Analysis Studio
 
-A Streamlit application for interactive analysis of uploaded CSV and Excel (.xlsx) datasets. The Stack Overflow Developer Survey 2026 student workbook is the main case study, but its special cleaning rules and questions appear only for compatible survey columns.
+A Streamlit application for interactive analysis of uploaded CSV and Excel (.xlsx) datasets. All analysis operations use the uploaded dataset and user-selected columns. No case-study questions or answers are embedded in the app.
 
 ## Run locally (Windows PowerShell)
 
@@ -17,11 +17,11 @@ If the environment and packages are already installed, activate it and run the l
 
 ## Application workflow
 
-1. Upload a CSV or XLSX in the sidebar. For Excel, select the correct worksheet (Student Dataset for the provided survey). CSV separator and encoding can be selected.
+1. Upload a CSV or XLSX in the sidebar. For Excel, select the correct worksheet. CSV separator and encoding can be selected.
 2. Dashboard: review dimensions, missing cells, excess duplicate rows and completeness for raw or working data.
 3. Data Explorer: examine first/last rows, stored types, suggested roles and summary statistics.
-4. Data Cleaning: review missing values, select a treatment, inspect duplicate groups, standardize text, convert types with preview, and detect potential outliers using IQR. Review history and reset if needed.
-5. EDA: select numerical summaries, frequency distributions, group-by aggregation, correlations and cross-tabulations. Use the interactive filters to narrow the data. For the survey, the Survey Questions tab contains the 22 analysis questions.
+4. Data Cleaning: review missing values, select a treatment, inspect duplicate groups (all columns, selected columns or normalized keys), standardize text, convert types with preview, detect potential outliers using IQR, and define custom value/range/category/multiple-selection rules. Review history and reset if needed.
+5. EDA: select numerical summaries, frequency distributions, group-by aggregation, correlations and cross-tabulations. Use the interactive filters to narrow the data. Choose measurements, aggregations, group labels and chart settings at runtime.
 6. Visualization: choose from histogram, bar, pie, box, scatter, line or correlation heatmap; configure the allowed columns, filters and settings. Download interactive HTML or use Plotly's chart toolbar for image export.
 7. Data Preprocessing: use a separate copy of the working dataset to impute or drop missing values, apply label/one-hot encoding, or standard/min-max scaling. Review encoding mappings and history.
 8. Export & Download: export raw, working or preprocessed data (CSV/XLSX), quality comparison and column quality CSVs, analysis HTML/PDF, and the last interactive chart.
@@ -34,22 +34,14 @@ If the environment and packages are already installed, activate it and run the l
 
 A new upload or worksheet starts a new analysis. Session work is not durable after restarting the app; download any needed data or reports first.
 
-## Survey-specific cleaning and interpretation
+## User-controlled cleaning and analysis
 
-In Data Cleaning, choose Preview survey cleanup, inspect the rule history, then Apply reviewed survey cleanup. The original workbook is preserved. The workflow:
-- Keeps the first non-suffix response per base ResponseId, removing appended duplicate records rather than counting equal answers from distinct respondents as duplicates.
-- Converts reviewed whole-cell missing markers, trims inconsistent text and preserves the most common spelling.
-- Maps age 42 to its age band, converts valid numeric text and masks invalid age/experience/job satisfaction entries; the experience rule includes an explicit 80-year upper-bound assumption.
-- Masks nonpositive and documented sentinel-like annual converted compensation entries; optional raw Compensation extreme-value masking is disabled by default, as the value was not verified.
-- Trims/deduplicates multi-selection tokens. Unanswered survey questions remain missing; no blanket imputation.
-- Uses non-missing respondents for single-answer percentages and answering respondents for multiple-answer percentages. Multiple-answer percentages may add to more than 100%.
-- Uses ConvertedCompYearly for annual compensation analysis, because raw Compensation values lack a common currency basis.
-- Treats statistical outliers as review candidates rather than automatically invalid records.
-
-Expected results for the supplied Student Dataset:
-- Raw: 10,080 rows, 24 columns, 103,068 missing cells, 43 extra exact duplicate rows.
-- Reviewed working: 10,000 rows, zero extra exact duplicate rows, zero repeated base IDs; 102,713 missing cells with optional Compensation masking off.
-- Q6: 2,952 / 9,595 (30.77%) age 25–34, and 1,498 / 6,702 (22.35%) United States of America.
+- Review candidate duplicates before removal. Normalized key matching accepts any key column and an optional literal suffix; missing keys are not matched.
+- Select columns and markers when converting placeholder text to missing values.
+- Define exact replacements, allowed categories, numerical bounds and multiple-selection separators in Custom Rules; review each change before applying it.
+- Missing values may represent genuine nonresponses. Decide whether to preserve, impute or exclude them using the context.
+- Use EDA Group-by & Aggregation to select grouping and measurement columns, aggregation, minimum valid observations, and a chart. Relationships includes correlations and cross-tabulation counts or percentages.
+- Multi-selection percentages count answering records; they may sum above 100%. Statistical outliers are review candidates, not automatic errors.
 
 ## Code organization
 
@@ -66,8 +58,6 @@ Expected results for the supplied Student Dataset:
 | modules/eda.py | General analysis interface |
 | modules/visualization.py | Seven interactive chart types |
 | modules/preprocessing.py | Configurable preprocessing and mappings |
-| modules/survey_cleaning.py | Reviewed survey-only cleaning rules |
-| modules/survey_analysis.py | Survey question calculations and evidence |
 | modules/data_quality.py | Quality metrics and profiles |
 | modules/export.py | Data exports and analysis reports |
 | .streamlit/config.toml | Application theme |
@@ -80,9 +70,9 @@ Expected results for the supplied Student Dataset:
 python tests/validate_project.py
 ```
 
-The validation runs on the synthetic sales dataset and the original survey if it is in data/. You can also pass the path to the survey workbook as a command argument. The independent dataset includes a duplicate, missing values, date strings, low-cardinality groups, multi-selection text, an outlier and leading-zero order IDs. The tests cover CSV/XLSX reading, quality measures, missing-value strategies, conversion, IQR, frequency, aggregation, descriptive statistics, label/one-hot encoding, scaling, report generation and the 22 survey answers.
+The validation runs on the independent synthetic sales dataset. To additionally check any CSV or XLSX, pass its path and (for Excel) optional sheet name: `python tests/validate_project.py "path/to/file.xlsx" "Sheet1"`. The independent dataset includes a duplicate, missing values, date strings, low-cardinality groups, multi-selection text, an outlier and leading-zero order IDs. The tests cover CSV/XLSX reading, quality measures, missing-value strategies, conversion, IQR, frequency, aggregation, descriptive statistics, label/one-hot encoding, scaling, report generation and generic configurable cleaning rules.
 
-To complete an end-to-end UI check, upload the sales CSV, remove its one duplicate (21 -> 20 rows), apply median filling to Units, convert OrderDate to Datetime, inspect the Units outlier, try all seven charts, test encoding and scaling, and download the datasets and reports. The survey-only panel/questions should not appear. Re-upload the survey when finished.
+To complete an end-to-end UI check, upload the sales CSV, remove its one duplicate (21 -> 20 rows), apply median filling to Units, convert OrderDate to Datetime, inspect the Units outlier, try all seven charts, test encoding and scaling, and download the datasets and reports. Repeat with another file to verify all selectors update to the uploaded columns.
 
 ## Limitations and responsible use
 

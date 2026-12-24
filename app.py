@@ -56,7 +56,7 @@ if uploaded_file is None:
         "cleaned_df",
         "preprocessed_df",
         "history", "preprocess_history", "encoding_mappings",
-        "last_chart", "survey_preview", "survey_log", "cleaning_notice",
+        "last_chart", "cleaning_notice",
         "preprocessing_message"
     ]:
         st.session_state.pop(key, None)
@@ -121,7 +121,7 @@ try:
         st.session_state.raw_df = df.copy(deep=True)
         st.session_state.cleaned_df = df.copy(deep=True)
         st.session_state.preprocessed_df = None
-        for key in ("last_chart", "survey_preview", "survey_log", "preprocess_history",
+        for key in ("last_chart", "preprocess_history",
                     "encoding_mappings", "cleaning_notice", "preprocessing_message"):
             st.session_state.pop(key, None)
         st.session_state.history = []

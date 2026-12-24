@@ -130,3 +130,62 @@ def scale_columns(df, selected, method):
         output.loc[valid] = scaler.fit_transform(values.loc[valid].to_numpy().reshape(-1, 1)).ravel()
         result[column] = output
     return result
+
+
+def key_duplicate_masks(series: pd.Series, suffix: str = "") -> tuple[pd.Series, pd.Series]:
+    """Match trimmed keys; prefer original keys over the optional literal suffix."""
+    keys = series.astype("string").str.strip()
+    marked = keys.str.endswith(suffix, na=False) if suffix else pd.Series(False, index=series.index)
+    if suffix:
+        keys = keys.where(~marked, keys.str.slice(stop=-len(suffix))).str.strip()
+    valid = keys.notna() & keys.ne("")
+    positions = pd.DataFrame({"key": keys.array, "marked": marked.to_numpy()})
+    ordered = positions.loc[valid.to_numpy(dtype=bool, na_value=False)].sort_values("marked", kind="stable")
+    extra = np.zeros(len(series), dtype=bool)
+    groups = np.zeros(len(series), dtype=bool)
+    extra[ordered.index[ordered.key.duplicated()]] = True
+    groups[ordered.index[ordered.key.duplicated(keep=False)]] = True
+    return pd.Series(extra, index=series.index), pd.Series(groups, index=series.index)
+
+
+def exact_value_mask(series: pd.Series, value: str) -> pd.Series:
+    """Match literal text after trimming/casefolding; numeric cells by number."""
+    text = series.astype("string").str.strip().str.casefold()
+    mask = text.eq(value.strip().casefold()).fillna(False)
+    try:
+        number = float(value)
+    except ValueError:
+        return mask
+    if np.isfinite(number):
+        numeric_cells = series.map(lambda v: isinstance(v, (int, float, np.number)) and not isinstance(v, (bool, np.bool_)))
+        mask = mask | (numeric_cells & pd.to_numeric(series, errors="coerce").eq(number).fillna(False))
+    return mask
+
+
+def invalid_numeric_mask(series: pd.Series, lower: float | None = None,
+                         upper: float | None = None, whole: bool = False,
+                         lower_inclusive: bool = True, upper_inclusive: bool = True) -> pd.Series:
+    """Flag only nonmissing invalid values; bounds are explicitly selected."""
+    if lower is not None and upper is not None and lower > upper:
+        raise ValueError("Minimum cannot exceed maximum.")
+    numbers = pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    invalid = numbers.isna()
+    if lower is not None:
+        invalid |= numbers.lt(lower) if lower_inclusive else numbers.le(lower)
+    if upper is not None:
+        invalid |= numbers.gt(upper) if upper_inclusive else numbers.ge(upper)
+    if whole:
+        invalid |= numbers.mod(1).ne(0)
+    return (series.notna() & invalid).fillna(False)
+
+
+def normalize_tokens(series: pd.Series, separator: str = ";") -> pd.Series:
+    """Trim and deduplicate multiple selections, preserving order and missingness."""
+    if not separator:
+        raise ValueError("Enter a separator.")
+    def normalize(value):
+        if not isinstance(value, str):
+            return value
+        tokens = list(dict.fromkeys(token.strip() for token in value.split(separator) if token.strip()))
+        return separator.join(tokens) if tokens else pd.NA
+    return series.map(normalize)

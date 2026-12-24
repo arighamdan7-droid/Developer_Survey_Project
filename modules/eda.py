@@ -4,8 +4,6 @@ import plotly.express as px
 
 from modules.data_loader import display_safe
 from modules.column_roles import analysis_columns
-from modules.survey_cleaning import is_survey_dataset
-from modules.survey_analysis import show_survey_answers
 from modules.filters import (
     filtered_dataset,
     numeric_columns,
@@ -129,24 +127,25 @@ def group_analysis(df):
             key="eda_aggregation"
         )
 
-    result = group_table(
-        df, group, metric, aggregation
-    )
-
-    result = result.sort_values(
-        "Value", ascending=False
-    )
-
-    st.dataframe(
-        display_safe(result),
-        hide_index=True,
-        width="stretch"
-    )
-
-    st.caption(
-        "Missing measurement values are excluded "
-        "from numerical aggregations."
-    )
+    include_missing = st.checkbox("Include missing group labels", key="eda_group_missing")
+    source = df if include_missing else df.loc[df[group].notna()]
+    result = group_table(source, group, metric, aggregation)
+    counts = group_table(source, group, metric, "Count").rename(columns={"Value": "Valid N"})
+    result = result.merge(counts, on="Group", how="left")
+    min_count = st.number_input("Minimum valid observations per group", min_value=1, value=1, step=1)
+    result = result.loc[result["Valid N"] >= min_count].sort_values("Value", ascending=False)
+    st.dataframe(display_safe(result), hide_index=True, width="stretch")
+    if not result.empty:
+        top = st.slider("Maximum categories in chart", 3, 30, 15, key="eda_group_top")
+        visible = result.dropna(subset=["Value"]).head(top).copy()
+        visible["Group"] = visible["Group"].fillna("(Missing)")
+        if not visible.empty:
+            fig = px.bar(visible, x="Value", y="Group", orientation="h",
+                         hover_data=["Valid N"],
+                         title=f"{'Row count' if metric is None else aggregation + ' of ' + metric} by {group}")
+            fig.update_layout(template="plotly_white", yaxis={"autorange": "reversed"})
+            st.plotly_chart(fig, width="stretch", key="eda_group_chart")
+    st.caption("Missing measurement values are excluded from numerical aggregations. Valid N is the number of contributing records.")
 
 
 def relationship_analysis(df):
@@ -245,16 +244,24 @@ def relationship_analysis(df):
 
         pair = df[[x, y]].dropna()
 
-        cross = pd.crosstab(
-            pair[x].astype("string"),
-            pair[y].astype("string")
-        )
-
-        st.dataframe(cross, width="stretch")
-
-        st.caption(
-            f"Valid paired responses: {len(pair):,}."
-        )
+        cross = pd.crosstab(pair[x].astype("string"), pair[y].astype("string"))
+        mode = st.radio("Table measure", ["Counts", "Row percentages", "Column percentages"],
+                        horizontal=True, key="cross_mode")
+        if mode == "Row percentages":
+            shown = cross.div(cross.sum(axis=1), axis=0) * 100
+        elif mode == "Column percentages":
+            shown = cross.div(cross.sum(axis=0), axis=1) * 100
+        else:
+            shown = cross
+        st.dataframe(shown.round(2), width="stretch")
+        st.caption(f"Valid paired responses: {len(pair):,}.")
+        if not cross.empty:
+            st.dataframe(cross.sum(axis=1).rename("Valid N"), width="stretch")
+            if max(cross.shape) <= 30:
+                fig = px.imshow(shown.round(2), aspect="auto", color_continuous_scale="Blues",
+                                labels={"x": y, "y": x, "color": mode},
+                                title=f"{mode}: {x} vs {y}")
+                st.plotly_chart(fig, width="stretch", key="eda_cross_chart")
 
 
 def show_eda():
@@ -262,12 +269,9 @@ def show_eda():
     st.header("Exploratory Data Analysis")
 
     df = filtered_dataset("eda")
-    survey = is_survey_dataset(st.session_state.raw_df)
 
     if df.empty:
         st.warning("No records match the selected filters.")
-        if survey:
-            show_survey_answers()
         return
 
     titles = [
@@ -276,8 +280,6 @@ def show_eda():
         "Group-by & Aggregation",
         "Relationships"
     ]
-    if survey:
-        titles.append("Survey Questions")
 
     tabs = st.tabs(titles)
 
@@ -293,6 +295,3 @@ def show_eda():
     with tabs[3]:
         relationship_analysis(df)
 
-    if survey:
-        with tabs[4]:
-            show_survey_answers()

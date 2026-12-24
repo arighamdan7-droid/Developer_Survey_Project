@@ -8,8 +8,7 @@ from modules.data_loader import load_dataset, get_excel_sheets
 from modules.analytics import frequency_table, group_table, statistics_table, numeric_columns
 from modules.operations import handle_missing, convert_column, iqr_outliers, encode_columns, scale_columns
 from modules.data_quality import dataset_metrics, quality_profile
-from modules.survey_cleaning import clean_survey, is_survey_dataset, normalize_id
-from modules.survey_analysis import build_answers
+from modules.operations import key_duplicate_masks, exact_value_mask, invalid_numeric_mask, normalize_tokens
 from modules.export import excel_export, report_tables, create_html_report, create_pdf_report
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +17,7 @@ def test_generic():
     path = ROOT / "validation_data/new_sales_validation.csv"
     raw = load_dataset(path.read_bytes(), path.name)
     assert raw.shape == (21, 9) and raw["OrderID"].iloc[0] == "001"
-    assert raw.duplicated().sum() == 1 and not is_survey_dataset(raw)
+    assert raw.duplicated().sum() == 1
     assert "OrderID" not in numeric_columns(raw)
     working = raw.drop_duplicates().copy()
     assert len(working) == 20
@@ -68,33 +67,41 @@ def test_generic():
     assert create_pdf_report(tables, path.name).startswith(b"%PDF")
     print("PASS: independent sales CSV/XLSX, cleaning, IQR, EDA, encoding, scaling, HTML/PDF.")
 
-def test_survey(path):
-    raw = load_dataset(path.read_bytes(), path.name, "Student Dataset")
-    assert raw.shape == (10080, 24) and raw.duplicated().sum() == 43
-    raw_missing = int(raw.isna().sum().sum())
-    assert raw_missing == 103068
-    working, log = clean_survey(raw)
-    assert working.shape == (10000, 24) and working.duplicated().sum() == 0
-    assert not normalize_id(working.ResponseId).duplicated().any()
-    assert int(working.isna().sum().sum()) == 102713
-    assert len(raw) == 10080
-    answers = build_answers(raw, working)
-    assert len(answers) == 22 and "2,952" in answers[5]["answer"]
-    state = {"raw_df": raw, "cleaned_df": working, "history": [{"Operation":"Apply reviewed survey cleanup"}]}
-    tables = report_tables(raw, working, state)
-    assert any(name == "Survey Questions and Answers" and len(table) == 22 for name, table in tables)
+def test_rules():
+    keys = pd.Series(["001-copy", "001", "002", None, None, "  ", "003", "003"], index=range(10, 18))
+    extra, groups = key_duplicate_masks(keys, "-copy")
+    assert extra[extra].index.tolist() == [10, 17]
+    assert groups.sum() == 4
+    values = pd.Series(["  A ", "a", "001", 1.0, pd.NA])
+    assert exact_value_mask(values, "a").sum() == 2
+    assert exact_value_mask(values, "1").sum() == 1
+    invalid = invalid_numeric_mask(pd.Series([None, 0, 1, 1.5, 10, 11, "bad"]), 0, 10, True, False)
+    assert invalid.tolist() == [False, True, False, True, False, True, True]
+    tokens = normalize_tokens(pd.Series(["A ; B;A", None, " ; "]))
+    assert tokens.iloc[0] == "A;B" and tokens.isna().sum() == 2
+    df = pd.DataFrame({"Group name":["A", "A", "B", "B"], "Measure":[1, 3, 6, None]})
+    assert group_table(df, "Group name", "Measure", "Mean").Value.tolist() == [2, 6]
+    assert group_table(df, "Group name", "Measure", "Count").Value.tolist() == [2, 1]
+    print("PASS: generic key matching, exact value rules, numeric validation, token cleanup and dynamic groups.")
+
+def test_workbook(path, sheet=None):
+    data = path.read_bytes()
+    if path.suffix.lower() == ".xlsx" and sheet is None:
+        sheet = get_excel_sheets(data)[0]
+    raw = load_dataset(data, path.name, sheet)
+    assert not raw.empty
+    original = raw.copy(deep=True)
+    working = raw.drop_duplicates().copy()
+    assert working.duplicated().sum() == 0
+    assert group_table(working, working.columns[0]).Value.sum() == len(working)
+    tables = report_tables(raw, working, {})
     assert create_pdf_report(tables, path.name).startswith(b"%PDF")
-    print("PASS: survey 10,080 -> 10,000, no duplicate IDs, 22 answers, PDF report.")
-    print("Missing cells preserved:", int(working.isna().sum().sum()))
-    print("Q6:", answers[5]["answer"])
+    pd.testing.assert_frame_equal(raw, original)
+    print(f"PASS: uploaded file {raw.shape[0]:,} rows × {raw.shape[1]} columns; generic duplicate removal, grouping and PDF.")
 
 if __name__ == "__main__":
     test_generic()
-    candidates = list((ROOT / "data").glob("StackOverflow_Developer_Survey_2026_Dataset.xlsx"))
+    test_rules()
     if len(sys.argv) > 1:
-        candidates = [Path(sys.argv[1])]
-    if candidates:
-        test_survey(candidates[0])
-    else:
-        print("Survey workbook not found; pass its path to run the survey tests.")
+        test_workbook(Path(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else None)
     print("ALL AVAILABLE TESTS PASSED")

@@ -22,8 +22,6 @@ from modules.data_quality import (
 
 from modules.analytics import frequency_table, numeric_columns, statistics_table
 from modules.column_roles import is_identifier
-from modules.survey_analysis import survey_report_tables, working_reviewed
-from modules.survey_cleaning import is_survey_dataset as is_survey_dataset_for_report
 
 
 def excel_export(df):
@@ -100,10 +98,6 @@ def report_tables(raw, working, state):
             pd.DataFrame(frequencies)
         ))
 
-    survey_log = state.get("survey_log")
-    if survey_log and survey_log["dataset_key"] == state.get("dataset_key"):
-        tables.append(("Last Survey Cleanup Rule History", survey_log["log"]))
-
     history = state.get("history", [])
 
     if history:
@@ -125,10 +119,6 @@ def report_tables(raw, working, state):
                 "Preprocessing History",
                 pd.DataFrame(pre_history)
             ))
-
-    if is_survey_dataset_for_report(raw):
-        survey_tables = survey_report_tables(raw, working, working_reviewed(state))
-        tables.extend(survey_tables)
 
     return tables
 
@@ -268,7 +258,7 @@ def create_pdf_report(tables, name):
 
                 text = "-" if pd.isna(value) else str(value)
 
-                if len(text) > 180 and title != "Survey Questions and Answers":
+                if len(text) > 180:
                     text = text[:177] + "..."
 
                 values.append(
@@ -280,11 +270,7 @@ def create_pdf_report(tables, name):
 
             rows.append(values)
 
-        weights = (
-            [0.5, 1.6, 3.3, 2.0]
-            if title == "Survey Questions and Answers" and len(df.columns) == 4
-            else [1.7] + [1.0] * (len(df.columns) - 1)
-        )
+        weights = [1.7] + [1.0] * (len(df.columns) - 1)
 
         widths = [
             doc.width * weight / sum(weights)
